@@ -205,13 +205,39 @@ test("150 независимых клиентов в 38 командах: вхо
 });
 test("редактор и генератор доступны преподавателю и сохраняются без раскрытия ответов",async t=>{
  const f=await fixture(t),teacher=await f.connect(),student=await f.connect();await login(teacher);
- const text="Тема 1. Семиотика культуры\nСемиотика — наука о знаках и знаковых системах.";
+ const text=`Тема 1. Семиотика культуры
+Семиотика — наука о знаках и знаковых системах.
+Символ — знак, значение которого устанавливается соглашением.
+Индекс — знак, основанный на фактической связи с объектом.
+Икона — знак, значение которого основано на сходстве с объектом.`;
  const analysis=await command(teacher,"analyzeSyllabus",{text});assert.equal(analysis.topics.length,1);
- const drafts=await command(teacher,"generateQuestions",{text,topics:analysis.topics,count:5});assert.ok(drafts.questions.length>0);
+ const drafts=await command(teacher,"generateQuestions",{text,topics:analysis.topics,count:5});assert.equal(drafts.questions.length,4);
  const saved=await command(teacher,"importQuestions",{questions:drafts.questions});assert.ok(saved.added>0);
  const q=f.server.game.state.questions.at(-1),edit=await command(teacher,"editQuestion",{questionId:q.id,question:{...q,text:"Отредактированный вопрос?"},version:q.version});assert.equal(edit.ok,true);
  await command(student,"joinTeam",{regionId:"saryarka",name:"Участник"});await command(teacher,"startRound",{questionId:q.id,duration:30});await waitFor(()=>student.latest.round?.question.id===q.id);
  assert.equal(student.latest.round.question.text,"Отредактированный вопрос?");assert.equal(student.latest.round.question.correct,undefined);assert.equal(student.latest.round.question.explanation,undefined);assert.equal(student.latest.round.question.sourceExcerpt,undefined);
+});
+
+test("ожидание Gemini не блокирует игровые команды",async t=>{
+ const started=Promise.withResolvers(),finish=Promise.withResolvers();
+ let calls=0;
+ const f=await fixture(t,{syllabusGenerator:{available:true,generate(){calls++;started.resolve();return finish.promise;}}});
+ const teacher=await f.connect(),guest=await f.connect();
+ await login(teacher);
+ await waitFor(()=>teacher.latest.viewer.canUseGemini===true);
+ assert.equal(guest.latest.viewer.canUseGemini,undefined);
+ assert.equal((await command(guest,"generateQuestions",{})).code,"FORBIDDEN");
+ assert.equal(calls,0);
+ const generation=command(teacher,"generateQuestions",{options:{useGemini:true}});
+ try {
+  await started.promise;
+  const response=await command(teacher,"adjustPoints",{regionId:"saryarka",delta:25});
+  assert.equal(response.ok,true);
+  assert.equal(f.server.game.state.regions[0].points,25);
+ } finally {
+  finish.resolve({drafts:[]});
+ }
+ assert.deepEqual(await generation,{ok:true,drafts:[]});
 });
 
 test("только преподаватель меняет места, переносит игроков и сокращает команды с живой синхронизацией",async t=>{

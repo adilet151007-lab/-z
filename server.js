@@ -11,7 +11,8 @@ import { Server } from "socket.io";
 import { GameLogic, GameError, hashToken } from "./game-logic.js";
 import { createStore } from "./storage.js";
 import {awardDefinition,PROFILE_RETENTION_MS} from "./achievement-system.js";
-import { analyzeSyllabus, generateSyllabusQuestions } from "./syllabus-engine.js";
+import { analyzeSyllabus } from "./syllabus-engine.js";
+import { createSyllabusGenerator } from "./syllabus-gemini.js";
 import { CREATOR_TEAM_ID, CREATOR_NAMES, PRIVACY_VERSION } from "./game-config.js";
 import { ChatEngine, chatIdentity } from "./chat-engine.js";
 import {clientAddress,RequestLimiter} from './security-controls.js';
@@ -23,6 +24,7 @@ const equal = (a, b) => timingSafeEqual(digest(String(a)), digest(String(b)));
 export const SESSION_IDLE_MS = 30 * 60 * 1000;
 
 export async function createGameServer(options = {}) {
+  const syllabusGenerator=options.syllabusGenerator??createSyllabusGenerator();
   const password = options.teacherPassword ?? process.env.TEACHER_PASSWORD;
   const secret = options.sessionSecret ?? process.env.SESSION_SECRET;
   const requireConsent = options.requireConsent ?? !options.legacyRules;
@@ -287,7 +289,9 @@ export async function createGameServer(options = {}) {
     }
     return changed;
   }
-  function stateFor(socket,players,frame){const view=publishedGame.view(actor(socket),players,frame);view.admission=admissionStatus();if(view.viewer.canGrantAdmin){
+  function stateFor(socket,players,frame){const view=publishedGame.view(actor(socket),players,frame);view.admission=admissionStatus();
+   if(syllabusGenerator.available&&(view.viewer.role==='teacher'||view.viewer.isCreator||view.viewer.adminGrant?.permissions.questions))view.viewer.canUseGemini=true;
+   if(view.viewer.canGrantAdmin){
     view.sessionControl.localAccessEnabled=!localAdminLifetimeRedeemed&&!!effectiveLocalCodeHash();
     view.sessionControl.localAdminLifetimeRedeemed=localAdminLifetimeRedeemed;
   }return view}
@@ -371,6 +375,20 @@ export async function createGameServer(options = {}) {
         const requestId=typeof data?.requestId==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(data.requestId)?data.requestId:null;
         if(fastInput&&requestId&&actor(socket).playerHash)socket.emit('answer:received',{requestId,roundId:data.roundId,receivedAt});
         waiting++;
+        const fail=error=>{
+          if (!(error instanceof GameError)) console.error("Команда не выполнена:", error.message);
+          reply({ ok: false, error: error instanceof GameError ? error.message : "Изменение не сохранено. Проверьте соединение с базой и повторите.", code: error.code || "STORAGE_ERROR" });
+        };
+        if(name==='analyzeSyllabus'||name==='generateQuestions'){
+          // Document generation reads no game state. Network latency must not block votes or timers.
+          Promise.resolve().then(async()=>{
+            if(closing)throw new GameError("Сервер перезапускается. Дождитесь подключения.");
+            if(!data||typeof data!=="object"||Array.isArray(data))throw new GameError("Некорректные данные запроса.");
+            recordActivity(socket);
+            reply({ok:true,...await fn(data)});
+          }).catch(fail).finally(()=>{waiting--;});
+          return;
+        }
         (chatAction?enqueueChat:enqueue)(async () => {
           if (closing) throw new GameError("Сервер перезапускается. Дождитесь подключения.");
           if(!fastInput&&!chatAction)await maintainIdleSessions();
@@ -424,10 +442,7 @@ export async function createGameServer(options = {}) {
             inputBatch.replies.push(ok=>{const savedAt=Date.now();if(savedAt-receivedAt>1000)console.warn(JSON.stringify({event:'slow-answer',queueMs:processedAt-receivedAt,saveMs:savedAt-processedAt}));reply(ok?{...response,timing:{receivedAt,processedAt,savedAt}}:{ok:false,code:'STORAGE_ERROR',error:'Ответ не сохранён. Повторите попытку.'})});
             if(!inputTimer)inputTimer=setTimeout(()=>{inputTimer=null;enqueue(async()=>{}).catch(console.error)},40);
           }else{if(game.state.revision!==before.revision||(after&&!name.startsWith('chat')))broadcast();reply(response)}
-        },fastInput).catch(error => {
-          if (!(error instanceof GameError)) console.error("Команда не выполнена:", error.message);
-          reply({ ok: false, error: error instanceof GameError ? error.message : "Изменение не сохранено. Проверьте соединение с базой и повторите.", code: error.code || "STORAGE_ERROR" });
-        }).finally(()=>{waiting--});
+        },fastInput).catch(fail).finally(()=>{waiting--});
       };
       socket.on(name,(data,callback)=>run(data,callback,false));
       if(bulkActions.has(name))socket.data.bulkHandlers.set(name,(data,callback)=>run(data,callback,true));
@@ -569,7 +584,7 @@ export async function createGameServer(options = {}) {
       game.createRestorePoint('Перед восстановлением');game.restoreBackup(snapshot,game.state.revision);return {};
     });
     handle("analyzeSyllabus", "teacher", data => analyzeSyllabus(data.text));
-    handle("generateQuestions", "teacher", data => generateSyllabusQuestions(data.text,data.topics,data.count,data.options));
+    handle("generateQuestions", "teacher", data => syllabusGenerator.generate(data.text,data.topics,data.count,data.options));
     handle("resetGame", "teacher", () => game.resetGame());
     handle("applyRawState", "teacher", data => game.applyRawState(data));
     handle("getSnapshot", "teacher", () => ({ snapshot: game.editorSnapshot() }));

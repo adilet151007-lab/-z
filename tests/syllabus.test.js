@@ -164,3 +164,107 @@ D) Очередь
 Сложный учебный абзац свободной формы без явного определения.`;
  const r=generateSyllabusQuestions(text,['Информатика'],20);assert.equal(r.documentType,'mixed');assert.equal(r.drafts.length,3);assert.equal(r.drafts.filter(q=>q.type==='authored').length,1);assert.ok(r.diagnostics.unrecognizedUnits>0);assert.ok(r.diagnostics.samples.length>0);
 });
+
+test('business notes yield 20 ready, sourced questions from definitions and prose',()=>{
+ const text=`Тема 1. Финансовый анализ
+Выручка — сумма продаж компании за период.
+Валовая прибыль — разница между выручкой и себестоимостью продаж.
+Дебиторская задолженность — сумма обязательств покупателей перед компанией.
+Оборотный капитал — разница между оборотными активами и краткосрочными обязательствами.
+Себестоимость — затраты на производство и реализацию продукции.
+Рентабельность продаж показывает долю прибыли в выручке.
+Чистая прибыль измеряется после учёта процентов и налогов.
+Точка безубыточности определяет объём продаж, при котором выручка покрывает расходы.
+Вклад на покрытие рассчитывается как разница между ценой и переменными затратами на единицу.
+Маржинальность характеризует долю вклада на покрытие в выручке.
+Операционный денежный поток отражает поступления и выплаты по основной деятельности.
+Текущая ликвидность показывает соотношение оборотных активов и краткосрочных обязательств.
+Валовая маржа отражает долю валовой прибыли в выручке.
+Оборачиваемость запасов измеряет частоту продажи и пополнения запасов за период.
+Бюджет движения денег показывает прогноз поступлений и платежей на будущие периоды.
+Период окупаемости показывает время, за которое денежные поступления покрывают вложения.
+Загрузка мощностей отражает долю доступной производственной мощности, используемую компанией.
+Чистый долг рассчитывается как разница между процентным долгом и денежными средствами.
+Финансовый рычаг характеризует влияние заёмных средств на доходность собственного капитала.
+Запас прочности измеряет допустимое снижение продаж до точки безубыточности.`;
+ const result=generateSyllabusQuestions(text,['Финансовый анализ'],20);
+ assert.equal(result.questions.length,20);
+ assert.equal(result.questions.filter(q=>q.type==='statement').length,15);
+ for(const question of result.questions){
+  assert.equal(new Set(question.options).size,4);
+  assert.ok(question.sourceExcerpt.includes(question.options[question.correct]));
+  if(question.type==='statement'){
+   assert.ok(!question.text.includes(question.options[question.correct]));
+   assert.ok(question.options.every(option=>option.split(/\s+/u).length<=4));
+  }
+ }
+});
+
+test('Kazakh prose generates same-language questions from source claims',()=>{
+ const text=`Тақырып 1. Кәсіпкерлік
+Түсім сатудан түскен қаражатты көрсетеді.
+Өзіндік құн өнімді өндіруге жұмсалған шығынды көрсетеді.
+Сұраныс сатып алушылардың белгілі бағаға қызығушылығын сипаттайды.
+Тұрақты шығын өндіріс көлемі өзгергенде сақталатын шығынды көрсетеді.`;
+ const result=generateSyllabusQuestions(text,['Кәсіпкерлік'],4);
+ assert.equal(result.questions.length,4);
+ assert.ok(result.questions.every(q=>q.type==='statement'&&q.language==='kk'&&q.sourceExcerpt.includes(q.options[q.correct])));
+});
+
+test('known Q/A answers provide distractors and incomplete drafts cannot displace ready questions',()=>{
+ const dates=[['ENIAC','1946'],['IBM PC','1981'],['Первый iPhone','2007'],['Первый iPad','2010']];
+ const entries=dates.map(([name,year])=>`В каком году представили ${name}?\nОтвет: ${year}`);
+ const text=`Тема 1. История вычислений
+Какой вопрос преподаватель добавит позже?
+
+${entries.join('\n\n')}`;
+ const result=generateSyllabusQuestions(text,['История вычислений'],4);
+ assert.equal(result.available,5);
+ assert.equal(result.questions.length,4);
+ for(const q of result.questions){
+  assert.deepEqual(new Set(q.options),new Set(dates.map(([,year])=>year)));
+  assert.ok(q.sourceExcerpt.includes(q.options[q.correct]));
+ }
+});
+
+test('готовый тест из Markdown сохраняет нумерованные формулировки и явный казахский ключ',()=>{
+ const text=String.raw`### Қазақ мәдениеті
+1\. Материалдық емес мәдени мұраны көрсетіңіз.
+
+**A)** Кесене
+**B)** Халық әні
+**C)** Қорған
+**D)** Ескерткіш
+
+**Дұрыс жауабы:** B
+
+2\. Құрылыс нысанын таңдаңыз.
+A) Айтыс
+B) Күй
+C) Шежіре
+D) Кесене
+Дұрыс жауап: D`;
+ const result=generateSyllabusQuestions(text,['Қазақ мәдениеті'],20);
+ assert.equal(result.questions.length,2);
+ assert.equal(result.questions[0].text,'Материалдық емес мәдени мұраны көрсетіңіз.');
+ assert.deepEqual(result.questions[0].options,['Кесене','Халық әні','Қорған','Ескерткіш']);
+ assert.deepEqual(result.questions.map(q=>q.correct),[1,3]);
+});
+
+test('смежные факты дают варианты для выбранной темы без добавления чужих вопросов',()=>{
+ const text=`Тема 1. Спрос
+Спрос — зависимость количества покупок товара от его рыночной цены.
+Тема 2. Рыночные показатели
+Предложение — зависимость количества товара у продавцов от его рыночной цены.
+Эластичность — чувствительность количества покупок товара к изменению рыночной цены.
+Излишек — наценка между рыночной ценой товара и готовностью покупателя платить.
+Тема 3. Астрономия
+Апогей — самая дальняя от Земли точка эллиптической орбиты спутника.`;
+ const result=generateSyllabusQuestions(text,['Спрос'],20);
+ assert.equal(result.questions.length,1);
+ const [question]=result.questions;
+ assert.equal(question.topic,'Спрос');
+ assert.equal(question.options.length,4);
+ assert.ok(question.sourceExcerpt.includes(question.options[question.correct]));
+ assert.ok(question.options.every(option=>!/спутник|орбит/iu.test(option)));
+});
