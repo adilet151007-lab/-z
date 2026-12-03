@@ -372,11 +372,12 @@ export class GameEngine {
   }
   request(event, data = {}) {
     if (!this.connected||this.legacyToken) return Promise.reject(new Error(this.legacyToken? uiText('Идёт восстановление прежнего входа. Дождитесь подключения.'): uiText('Нет связи с сервером. Дождитесь подключения.')));
-    if(this.cookieSessions&&['applyRawState','restoreBackup','updateBranding','importQuestions','analyzeSyllabus','generateQuestions'].includes(event))return this.httpRequest('/api/bulk/'+event,data);
+    const timeout=event==='generateQuestions'&&data?.options?.useGemini===true?35000:20000;
+    if(this.cookieSessions&&['applyRawState','restoreBackup','updateBranding','importQuestions','analyzeSyllabus','generateQuestions'].includes(event))return this.httpRequest('/api/bulk/'+event,data,timeout);
     const input=['castVote','confirmVote','cancelVote','voteLeader','teamSubmit'].includes(event);
     if(input){const requestId=globalThis.crypto?.randomUUID?.()||('req_'+Date.now()+'_'+Math.random().toString(36).slice(2));data={...data,requestId};this.inputStatus={requestId,roundId:data.roundId,optionIdx:data.optionIdx,status:'sending'};this.emit();}
     const inputDone=status=>{if(input&&this.inputStatus?.requestId===data.requestId){this.inputStatus={...this.inputStatus,status};this.emit();}};
-    return new Promise((resolve, reject) => this.socket.timeout(20000).emit(event, data, (error, response) => {
+    return new Promise((resolve, reject) => this.socket.timeout(timeout).emit(event, data, (error, response) => {
       if (error) {inputDone('error');reject(new Error( uiText("Сервер не подтвердил действие. Проверьте состояние перед повтором."))); return; }
       if (!response?.ok) {
         inputDone('error');
@@ -386,7 +387,7 @@ export class GameEngine {
       inputDone('saved');resolve(response);
     }));
   }
-  async httpRequest(path,data){if(!this.httpProof)await new Promise((resolve,reject)=>{const ready=()=>{clearTimeout(wait);resolve()},wait=setTimeout(()=>{this.socket.off('session:ready',ready);reject(new Error( uiText('Подключение ещё не готово. Повторите действие.')))},5000);this.socket.once('session:ready',ready)});if(!this.socket.connected)throw new Error( uiText('Нет связи с сервером.'));const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);try{const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CQ-Client':'1','X-CQ-Socket':this.socket.id,'X-CQ-Proof':this.httpProof,'X-CQ-Surface':this.mode},body:JSON.stringify(data),signal:controller.signal});const result=await response.json();if(!result.ok)throw Object.assign(new Error(uiText(result.error||'Запрос не выполнен.')),{code:result.code});return result}finally{clearTimeout(timer)}}
+  async httpRequest(path,data,timeout=20000){if(!this.httpProof)await new Promise((resolve,reject)=>{const ready=()=>{clearTimeout(wait);resolve()},wait=setTimeout(()=>{this.socket.off('session:ready',ready);reject(new Error( uiText('Подключение ещё не готово. Повторите действие.')))},5000);this.socket.once('session:ready',ready)});if(!this.socket.connected)throw new Error( uiText('Нет связи с сервером.'));const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CQ-Client':'1','X-CQ-Socket':this.socket.id,'X-CQ-Proof':this.httpProof,'X-CQ-Surface':this.mode},body:JSON.stringify(data),signal:controller.signal});const result=await response.json();if(!result.ok)throw Object.assign(new Error(uiText(result.error||'Запрос не выполнен.')),{code:result.code});return result}finally{clearTimeout(timer)}}
   bindSession(role,token){return this.httpRequest('/api/session',{role,token})}
   clearLegacyTokens(){for(const key of ['cq_player_token_v2','cq_creator_session_v1','cq_teacher_token_v2','isDevTelemetry'])setToken(key,null)}
   allQuestions(includeDemo=false) { return (this.state?.questions || []).filter(q=>(q.subject||DEFAULT_SUBJECT)===(this.state?.branding?.subject||DEFAULT_SUBJECT)&&(includeDemo||!q.publicDemo||this.state?.settings.allowPublicDemo!==false)); }

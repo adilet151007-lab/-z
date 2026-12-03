@@ -218,6 +218,28 @@ test("редактор и генератор доступны преподава
  assert.equal(student.latest.round.question.text,"Отредактированный вопрос?");assert.equal(student.latest.round.question.correct,undefined);assert.equal(student.latest.round.question.explanation,undefined);assert.equal(student.latest.round.question.sourceExcerpt,undefined);
 });
 
+test("ожидание Gemini не блокирует игровые команды",async t=>{
+ const started=Promise.withResolvers(),finish=Promise.withResolvers();
+ let calls=0;
+ const f=await fixture(t,{syllabusGenerator:{available:true,generate(){calls++;started.resolve();return finish.promise;}}});
+ const teacher=await f.connect(),guest=await f.connect();
+ await login(teacher);
+ await waitFor(()=>teacher.latest.viewer.canUseGemini===true);
+ assert.equal(guest.latest.viewer.canUseGemini,undefined);
+ assert.equal((await command(guest,"generateQuestions",{})).code,"FORBIDDEN");
+ assert.equal(calls,0);
+ const generation=command(teacher,"generateQuestions",{options:{useGemini:true}});
+ try {
+  await started.promise;
+  const response=await command(teacher,"adjustPoints",{regionId:"saryarka",delta:25});
+  assert.equal(response.ok,true);
+  assert.equal(f.server.game.state.regions[0].points,25);
+ } finally {
+  finish.resolve({drafts:[]});
+ }
+ assert.deepEqual(await generation,{ok:true,drafts:[]});
+});
+
 test("только преподаватель меняет места, переносит игроков и сокращает команды с живой синхронизацией",async t=>{
  const f=await fixture(t),teacher=await f.connect(),student=await f.connect();await login(teacher);
  const joined=await command(student,'joinTeam',{regionId:'saryarka',name:'Студент',capacity:50});

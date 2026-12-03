@@ -2,6 +2,16 @@ import {t as uiText,tx as uiTpl,getLocale} from './ui-preferences.js';
 import { escapeHTML as h } from "./shared-engine.js";
 import {assessDraft,DRAFT_MESSAGES} from './syllabus-draft.js';
 const LIMIT=120000,MAX_FILE=10*1024*1024;
+const GEMINI_MESSAGES={
+ unavailable:'Gemini не подключён.',
+ authored:'Готовые авторские вопросы обработаны локально.',
+ busy:'Gemini уже обрабатывает запрос.',
+ no_material:'По выбранным темам не найден учебный текст для Gemini.',
+ quota:'Лимит запросов Gemini исчерпан.',
+ timeout:'Gemini не успел ответить.',
+ error:'Gemini временно недоступен.',
+ no_valid_drafts:'Gemini не вернул черновиков с подтверждаемыми цитатами.',
+};
 let mammothLoader=null;
 async function mammothLibrary(){
  if(window.mammoth)return window.mammoth;
@@ -48,9 +58,15 @@ export async function readSyllabusFile(file,onProgress=()=>{}) {
 }
 export function setupSyllabus(engine,message){
  const $=id=>document.getElementById(id);let busy=false,drafts=[];
- $("syllabus-panel").innerHTML=uiTpl`<p class="mut small-note">Без платных API: импорт готовых тестов и пар «вопрос — ответ», черновики из учебного текста. Неполные вопросы можно дополнить. Проверьте ответы перед добавлением в игру.</p><label class="file-drop section-gap" for="syllabus-file"><strong>Загрузить силлабус, конспект или готовый тест</strong><span>PDF, DOCX или TXT · до 10 МБ</span><input id="syllabus-file" type="file" accept=".pdf,.docx,.txt"></label><details class="section-gap"><summary>Посмотреть или вставить текст</summary><textarea id="syllabus-text" rows="8" maxlength="120000" aria-label="Текст силлабуса" placeholder="Вставьте учебный текст или вопросы с вариантами и отметкой правильного ответа"></textarea></details><div class="row section-gap"><button id="syllabus-analyze" class="pri">Найти темы</button><span id="syllabus-size" class="mut"></span></div><p id="syllabus-message" class="small-note mut" role="status" aria-live="polite"></p><div id="syllabus-diagnostics" class="small-note mut"></div><div id="syllabus-topics" class="topic-options"></div><label class="field-label" for="syllabus-extra">Дополнительные темы — по одной на строке</label><textarea id="syllabus-extra" rows="2" maxlength="6000" placeholder="Например, Культурная идентичность"></textarea><div class="row section-gap"><label for="syllabus-count">Черновиков</label><input id="syllabus-count" type="number" min="1" max="60" value="20" style="width:80px"><button id="syllabus-generate">Подготовить вопросы</button></div><label class="topic-check section-gap"><input id="syllabus-use-bank" type="checkbox"><span>Дополнить готовым банком культурологии (на русском)</span></label><div id="syllabus-drafts" class="draft-list"></div><div class="row section-gap"><button id="syllabus-import" class="pri" hidden>Добавить выбранные в банк</button><button id="syllabus-select-all" hidden>Выбрать готовые</button><button id="syllabus-select-none" hidden>Снять выбор</button><button id="syllabus-save" hidden>Скачать черновики</button></div><label class="field-label section-gap">Продолжить работу с черновиками<input id="syllabus-restore" type="file" accept=".json"></label><p class="small-note mut">Незавершённую работу скачайте в JSON и загрузите сюда позже.</p>`;
+ $("syllabus-panel").innerHTML=uiTpl`<p class="mut small-note">Без платных API: импорт готовых тестов и пар «вопрос — ответ», черновики из учебного текста. Неполные вопросы можно дополнить. Проверьте ответы перед добавлением в игру.</p><label class="file-drop section-gap" for="syllabus-file"><strong>Загрузить силлабус, конспект или готовый тест</strong><span>PDF, DOCX или TXT · до 10 МБ</span><input id="syllabus-file" type="file" accept=".pdf,.docx,.txt"></label><details class="section-gap"><summary>Посмотреть или вставить текст</summary><textarea id="syllabus-text" rows="8" maxlength="120000" aria-label="Текст силлабуса" placeholder="Вставьте учебный текст или вопросы с вариантами и отметкой правильного ответа"></textarea></details><div class="row section-gap"><button id="syllabus-analyze" class="pri">Найти темы</button><span id="syllabus-size" class="mut"></span></div><p id="syllabus-message" class="small-note mut" role="status" aria-live="polite"></p><div id="syllabus-diagnostics" class="small-note mut"></div><div id="syllabus-topics" class="topic-options"></div><label class="field-label" for="syllabus-extra">Дополнительные темы — по одной на строке</label><textarea id="syllabus-extra" rows="2" maxlength="6000" placeholder="Например, Культурная идентичность"></textarea><div class="row section-gap"><label for="syllabus-count">Черновиков</label><input id="syllabus-count" type="number" min="1" max="60" value="20" style="width:80px"><button id="syllabus-generate">Подготовить вопросы</button></div><label class="topic-check section-gap"><input id="syllabus-use-bank" type="checkbox"><span>Дополнить готовым банком культурологии (на русском)</span></label><div id="syllabus-gemini-settings" hidden><label class="topic-check section-gap"><input id="syllabus-use-gemini" type="checkbox"><span>Улучшить черновики с Gemini</span></label><p class="small-note mut">При генерации Gemini получает выбранные фрагменты текста. Используйте открытые учебные материалы.</p></div><div id="syllabus-drafts" class="draft-list"></div><div class="row section-gap"><button id="syllabus-import" class="pri" hidden>Добавить выбранные в банк</button><button id="syllabus-select-all" hidden>Выбрать готовые</button><button id="syllabus-select-none" hidden>Снять выбор</button><button id="syllabus-save" hidden>Скачать черновики</button></div><label class="field-label section-gap">Продолжить работу с черновиками<input id="syllabus-restore" type="file" accept=".json"></label><p class="small-note mut">Незавершённую работу скачайте в JSON и загрузите сюда позже.</p>`;
  function status(text,error=false){if(!$("syllabus-message"))return;$("syllabus-message").textContent=uiText(text);$("syllabus-message").className=`small-note ${error?"red":"mut"}`;}
- function lock(value){busy=value;for(const el of $("syllabus-panel").querySelectorAll('input,textarea,select,button'))el.disabled=value||!engine.connected;}
+ function lock(value){
+  busy=value;
+  const available=engine.state?.viewer?.canUseGemini===true;
+  $("syllabus-gemini-settings").hidden=!available;
+  if(!available)$("syllabus-use-gemini").checked=false;
+  for(const el of $("syllabus-panel").querySelectorAll('input,textarea,select,button'))el.disabled=value||!engine.connected;
+ }
  async function task(fn){if(busy)return;lock(true);try{await fn();}catch(error){status(error.message,true);}finally{lock(false);}}
  function size(){$("syllabus-size").textContent=uiTpl`${$("syllabus-text").value.length.toLocaleString(getLocale())} символов`;}
  function diagnostics(result){
@@ -74,9 +90,16 @@ export function setupSyllabus(engine,message){
  $("syllabus-generate").addEventListener("click",()=>task(async()=>{
   const topics=[...new Set([...$("syllabus-topics").querySelectorAll("[data-topic]:checked")].map(c=>c.value).concat($("syllabus-extra").value.split("\n").map(s=>s.trim()).filter(Boolean)))];
   if(!topics.length)throw new Error(uiText("Найдите темы или добавьте хотя бы одну вручную."));
-  const result=await engine.generateQuestions($("syllabus-text").value,topics,Number($("syllabus-count").value),{includeBank:$("syllabus-use-bank").checked});
+  const useGemini=$("syllabus-use-gemini").checked;
+  if(useGemini)status(uiText('Gemini готовит вопросы…'));
+  const result=await engine.generateQuestions($("syllabus-text").value,topics,Number($("syllabus-count").value),{includeBank:$("syllabus-use-bank").checked,useGemini});
   drafts=(result.drafts||result.questions).map(q=>({...q,options:[...q.options],selected:assessDraft(q).ready,reviewed:false}));
-  renderDrafts();diagnostics(result);status(result.note);
+  renderDrafts();diagnostics(result);
+  const gemini=result.gemini;
+  const note=gemini?.status==='ok'
+    ?uiTpl`Черновиков Gemini: ${gemini.count}. Готовы к добавлению: ${result.questions.length}. Проверьте черновики по источнику.`
+    :[uiText(GEMINI_MESSAGES[gemini?.status]??''),result.note].filter(Boolean).join(' ');
+  status(note);
  }));
  const reasonText=q=>{const state=assessDraft(q);return state.ready?uiText('Готов к добавлению'):state.problems.map(code=>uiText(DRAFT_MESSAGES[code])).join(' ');};
  function renderDrafts(){
@@ -110,7 +133,7 @@ export function setupSyllabus(engine,message){
   const selected=drafts.filter(q=>q.selected);if(!selected.length)throw new Error(uiText('Выберите хотя бы один черновик.'));
   const invalid=selected.find(q=>!assessDraft(q).ready);if(invalid)throw new Error(uiTpl`Сначала завершите выбранный вопрос: ${invalid.text.slice(0,70)}. ${reasonText(invalid)}`);
   // Keep the full source in drafts/export. The game's metadata field stores an excerpt.
-  const chosen=selected.map(q=>({text:q.text,options:q.options,correct:q.correct,points:25,topic:(q.topic||'').slice(0,200),source:(q.source||'').slice(0,200),sourceExcerpt:(q.sourceExcerpt||'').slice(0,1200),explanation:(q.explanation||'').slice(0,1200)}));
+  const chosen=selected.map(q=>({text:q.text,options:q.options,correct:q.correct,points:Number.isInteger(q.points)&&q.points>=1&&q.points<=1000?q.points:25,topic:(q.topic||'').slice(0,200),source:(q.source||'').slice(0,200),sourceExcerpt:(q.sourceExcerpt||'').slice(0,1200),explanation:(q.explanation||'').slice(0,1200)}));
   const result=await engine.importQuestions(chosen);drafts=drafts.filter(q=>!q.selected);renderDrafts();status(uiTpl`Добавлено в банк: ${result.added}. Пропущено дубликатов: ${result.skipped}.`);message(uiTpl`Из силлабуса добавлено ${result.added} вопросов.`);
  }));
  $("syllabus-save").addEventListener('click',()=>{

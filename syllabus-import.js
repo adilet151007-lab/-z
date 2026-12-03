@@ -1,10 +1,10 @@
 // Conservative import of authored tests and Q/A. No model, network or answer guessing.
 const compact=v=>String(v).replace(/\s+/g,' ').trim();
 const key=v=>compact(v).normalize('NFC').toLowerCase().replace(/ё/g,'е').replace(/[\p{P}\p{S}]/gu,'').trim();
-const answerRE=/^(?:(?:правильн(?:ый|ые)|верн(?:ый|ые))\s+ответ(?:ы)?|ответ(?:ы)?|дұрыс\s+жауап(?:тар|тары|тарыңыз)?|жауабы|жауап|correct\s+answers?|answers?)\s*[:=—–-]\s*(.*)$/iu;
+const answerRE=/^(?:(?:правильн(?:ый|ые)|верн(?:ый|ые))\s+ответ(?:ы)?|ответ(?:ы)?|дұрыс\s+жау(?:ап(?:тар|тары|тарыңыз)?|абы)|жауабы|жауап|correct\s+answers?|answers?)\s*[:=—–-]\s*(.*)$/iu;
 const keyHeader=/^(?:ответы|правильные ответы|ключ(?:и)?(?:\s+ответов)?|жауаптар|дұрыс жауаптар|answer key|answers)\s*[:.]?\s*$/iu;
 const explicitQ=/^(?:вопрос|сұрақ|question)(?!\p{L})\s*(?:[№#]?\s*(\d{1,4}))?\s*[:.)—–-]?\s*(.+)$/iu;
-const numberedQ=/^(?:[№#]\s*)?(\d{1,4})\s*[.)]\s+(.+)$/u;
+const numberedQ=/^(?:[№#]\s*)?(\d{1,4})\s*\\?[.)]\s+(.+)$/u;
 const optionRE=/^\s*([+✓✔])?\s*([A-HАБВГДЕЁЖЗСН])\s*[).:]\s*(.+)$/iu;
 const sectionRE=/^(?:#{1,4}\s+|(?:тема|тақырып|topic|раздел|глава)(?!\p{L})\s*(?:\d+)?\s*[.:—–-]?\s*)(.{3,190})$/iu;
 const tableCells=line=>line.includes('\t')?line.split(/\t+/).map(compact):/^\s*\|.*\|\s*$/.test(line)?line.trim().slice(1,-1).split('|').map(compact):null;
@@ -21,7 +21,11 @@ function option(raw){
 // This avoids interpreting a stray "B)" in an ordinary paragraph as an option.
 function expandLines(text){
  const result=[];
- text.split('\n').forEach((raw,index)=>{
+ text.split('\n').forEach((line,index)=>{
+  const raw=line.trim()
+   .replace(/^\*\*(.+?)\*\*$/u,'$1')
+   .replace(/^\*\*([^*]{1,45}[.):])\*\*(?=\s|$)/u,'$1')
+   .replace(/(\s)(\*\*)([A-HАБВГДЕЁЖЗСН][).:])\2(?=\s)/giu,'$1$3');
   const markers=[...raw.matchAll(/(?:^|\s)([+✓✔]?\s*[A-HАБВГДЕЁЖЗСН])\s*[).:]\s+/giu)];
   if(markers.length>=2&&(markers[0].index===0||raw.slice(0,markers[0].index).trim().endsWith('?'))){
    const prefix=raw.slice(0,markers[0].index).trim();if(prefix)result.push({raw:prefix,line:index+1});

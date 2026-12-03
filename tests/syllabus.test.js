@@ -226,3 +226,45 @@ ${entries.join('\n\n')}`;
   assert.ok(q.sourceExcerpt.includes(q.options[q.correct]));
  }
 });
+
+test('готовый тест из Markdown сохраняет нумерованные формулировки и явный казахский ключ',()=>{
+ const text=String.raw`### Қазақ мәдениеті
+1\. Материалдық емес мәдени мұраны көрсетіңіз.
+
+**A)** Кесене
+**B)** Халық әні
+**C)** Қорған
+**D)** Ескерткіш
+
+**Дұрыс жауабы:** B
+
+2\. Құрылыс нысанын таңдаңыз.
+A) Айтыс
+B) Күй
+C) Шежіре
+D) Кесене
+Дұрыс жауап: D`;
+ const result=generateSyllabusQuestions(text,['Қазақ мәдениеті'],20);
+ assert.equal(result.questions.length,2);
+ assert.equal(result.questions[0].text,'Материалдық емес мәдени мұраны көрсетіңіз.');
+ assert.deepEqual(result.questions[0].options,['Кесене','Халық әні','Қорған','Ескерткіш']);
+ assert.deepEqual(result.questions.map(q=>q.correct),[1,3]);
+});
+
+test('смежные факты дают варианты для выбранной темы без добавления чужих вопросов',()=>{
+ const text=`Тема 1. Спрос
+Спрос — зависимость количества покупок товара от его рыночной цены.
+Тема 2. Рыночные показатели
+Предложение — зависимость количества товара у продавцов от его рыночной цены.
+Эластичность — чувствительность количества покупок товара к изменению рыночной цены.
+Излишек — наценка между рыночной ценой товара и готовностью покупателя платить.
+Тема 3. Астрономия
+Апогей — самая дальняя от Земли точка эллиптической орбиты спутника.`;
+ const result=generateSyllabusQuestions(text,['Спрос'],20);
+ assert.equal(result.questions.length,1);
+ const [question]=result.questions;
+ assert.equal(question.topic,'Спрос');
+ assert.equal(question.options.length,4);
+ assert.ok(question.sourceExcerpt.includes(question.options[question.correct]));
+ assert.ok(question.options.every(option=>!/спутник|орбит/iu.test(option)));
+});

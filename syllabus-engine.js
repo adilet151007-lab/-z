@@ -59,8 +59,8 @@ function unitsFrom(text,diagnostics={}){
 }
 function termOK(term){return term.length>=2&&term.length<=100&&term.split(/\s+/).length<=10&&!adminTerm.test(term)&&!/[!?;]|\d{4}/u.test(term);}
 const enumeration=/\b(?:includes|consists of)\b|относятся|включает|включают|состоит|следующ|перечисл|түрлері|жатады|кіреді/iu;
-function extractFacts(text,diagnostics={}){
- const facts=[],seen=new Set(),recognizedSources=new Set(),units=unitsFrom(text,diagnostics);diagnostics.unrecognizedUnits=0;diagnostics.samples=[];
+function extractFacts(text,diagnostics={},units=unitsFrom(text,diagnostics)){
+ const facts=[],seen=new Set(),recognizedSources=new Set();diagnostics.unrecognizedUnits=0;diagnostics.samples=[];
  function add(kind,term,answer,unit,issues=[]){
   term=compact(term).replace(/^[\s\d.)«"“]+|[»"”]+$/gu,'').trim();answer=compact(answer).replace(/[.;]$/u,'').trim();
   if(kind!=='year'&&(!termOK(term)||answer.length<5||answer.length>1800))return;
@@ -101,10 +101,12 @@ function extractFacts(text,diagnostics={}){
 }
 export function definitionsFrom(text){return extractFacts(text).filter(f=>f.kind==='definition').map(f=>({...f,definition:f.answer}));}
 const IMPORT_TOPIC='Вопросы из документа';
+const PROSE_TOPIC={ru:'Учебный материал',kk:'Оқу материалы',en:'Study material'};
 function readDocument(text){
- const parsed=parseAuthoredQuestions(text),diagnostics={...parsed.diagnostics},facts=extractFacts(parsed.remainingText,diagnostics);
+ const parsed=parseAuthoredQuestions(text),diagnostics={...parsed.diagnostics},units=unitsFrom(parsed.remainingText,diagnostics);
+ const facts=extractFacts(parsed.remainingText,diagnostics,units);
  const documentType=parsed.records.length?(facts.length?'mixed':parsed.records.some(r=>r.sourceFormat==='test')?'test':'qa'):'prose';
- return {...parsed,facts,diagnostics,documentType};
+ return {...parsed,facts,units,diagnostics,documentType};
 }
 export function analyzeSyllabus(input){
  const text=checkedText(input),doc=readDocument(text),topics=[],seen=new Set();
@@ -112,6 +114,7 @@ export function analyzeSyllabus(input){
  for(const record of doc.records)add(record.section||IMPORT_TOPIC);
  for(const line of doc.remainingText.split('\n')){const title=heading(line);if(title)add(title);}
  if(!topics.length)for(const fact of doc.facts)add(fact.kind==='year'?(fact.section||'Даты из документа'):fact.term);
+ if(!topics.length&&doc.units.some(isStudyPassage))add(PROSE_TOPIC[langOf(doc.units.map(unit=>unit.excerpt).join(' '))]);
  return {topics,characters:text.length,definitions:doc.facts.filter(f=>f.kind==='definition').length,facts:doc.facts.length,authored:doc.records.length,documentType:doc.documentType,diagnostics:doc.diagnostics,
   types:Object.fromEntries(factKinds.map(k=>[k,doc.facts.filter(f=>f.kind===k).length])),
   note:doc.records.length?'Найдены авторские вопросы. Формулировки и явно указанные ответы будут сохранены.':doc.facts.length?'Проверьте найденные темы и факты перед подготовкой вопросов.':'Нет распознанных вопросов или явных учебных фактов. Добавьте конспект или готовые вопросы с ответами; произвольный текст алгоритм пока понимает ограниченно.'};
@@ -124,6 +127,38 @@ function selectedTopic(fact,topics){
  let best=null,score=0;
  for(const topic of topics){const s=overlapTokens(topic.tokenSet,fact.sectionTokens)*3+overlapTokens(topic.tokenSet,fact.tokenSet)+(fact.kind==='year'&&!fact.section&&topic.text==='Даты из документа'?12:0);if(s>score){best=topic.text;score=s;}}
  return best?{topic:best,score}:null;
+}
+const isStudyPassage=unit=>unit.excerpt.length>=50&&tokens(unit.excerpt).length>=6;
+const topicIndexFor=topics=>topics.map(text=>({text,key:normalize(text),tokenSet:new Set(tokens(text))}));
+
+export function collectSyllabusPassages(input,topics,limit){
+ const text=checkedText(input),topicIndex=topicIndexFor(topics);
+ const units=unitsFrom(parseAuthoredQuestions(text).remainingText).filter(isStudyPassage);
+ const groups=new Map(),seen=new Set(),selected=new Map(topicIndex.map(topic=>[topic.key,topic.text]));
+ for(const unit of units){
+  const topic=unit.section?selected.get(normalize(unit.section))
+   :topics.length===1?topics[0]:selectedTopic(prepare({...unit,term:unit.excerpt,answer:unit.excerpt}),topicIndex)?.topic;
+  const key=normalize(unit.excerpt);
+  if(!topic||seen.has(key))continue;
+  seen.add(key);
+  const group=groups.get(topic)??[];
+  group.push({topic,text:unit.excerpt,line:unit.line});
+  groups.set(topic,group);
+ }
+ const entries=[...groups.values()],passages=[];
+ let used=0;
+ for(let i=0;entries.some(group=>i<group.length);i++){
+  for(const group of entries){
+   const passage=group[i];
+   if(!passage)continue;
+   const size=passage.text.length+passage.topic.length+40;
+   if(used+size>limit)continue;
+   used+=size;
+   passages.push({id:passages.length+1,...passage});
+   if(limit-used<100)return passages;
+  }
+ }
+ return passages;
 }
 function prompt(fact,reverse){
  const {language:l,term,answer,excerpt}=fact;
@@ -152,7 +187,7 @@ function selectChoices(correct,candidates,keyFor=meaningKey){
  const ranked=candidates
   .filter(candidate=>candidate.text.length<=MOBILE_OPTION_LIMIT&&!similarKeys(correctKey,candidate.key))
   .map(candidate=>({...candidate,distance:choiceDistance(correct,candidate.text)}))
-  .sort((a,b)=>b.score-a.score+(a.distance-b.distance)*5||a.text.localeCompare(b.text));
+  .sort((a,b)=>b.score-a.score+(a.distance-b.distance)*7||a.text.localeCompare(b.text));
  const unique=[];
  for(const candidate of ranked){
   if(!unique.some(previous=>similarKeys(previous.key,candidate.key)))unique.push(candidate);
@@ -171,12 +206,12 @@ export function generateSyllabusQuestions(input,topics,count,options={}){
  const text=checkedText(input);
  if(!Array.isArray(topics)||topics.length<1||topics.length>60||!topics.every(t=>typeof t==='string'&&t.trim().length>=2&&t.length<=200))throw new GameError('Выберите от 1 до 60 тем (до 200 символов каждая).');
  if(!Number.isSafeInteger(count)||count<1||count>60)throw new GameError('Количество черновиков: от 1 до 60.');
- if(!options||typeof options!=='object'||Array.isArray(options)||options.includeBank!==undefined&&typeof options.includeBank!=='boolean')throw new GameError('Проверьте настройку учебного банка.');
- const doc=readDocument(text),topicIndex=topics.map(text=>({text,key:normalize(text),tokenSet:new Set(tokens(text))}));
+ if(!options||typeof options!=='object'||Array.isArray(options)||['includeBank','useGemini'].some(key=>options[key]!==undefined&&typeof options[key]!=='boolean'))throw new GameError('Проверьте настройки генерации.');
+ const doc=readDocument(text),topicIndex=topicIndexFor(topics);
  // Normalize once per request; candidate comparisons use cached keys and token sets.
- const all=doc.facts.map(prepare),facts=all.map(f=>({...f,selection:selectedTopic(f,topicIndex)})).filter(f=>f.selection),groups=new Map(),aliases=new Map();
+ const all=doc.facts.map(prepare).map(f=>({...f,selection:selectedTopic(f,topicIndex)})),facts=all.filter(f=>f.selection),groups=new Map(),aliases=new Map();
  for(const fact of all){const alias=aliases.get(fact.answerKey)||new Set();alias.add(fact.termKey);aliases.set(fact.answerKey,alias);}
- for(const fact of facts){const k=fact.kind+'|'+fact.language;const bucket=groups.get(k)||[];bucket.push(fact);groups.set(k,bucket);}
+ for(const fact of all){const k=fact.kind+'|'+fact.language;const bucket=groups.get(k)||[];bucket.push(fact);groups.set(k,bucket);}
  const pool=[],seen=new Set(),generatedBySource=new Map(),diagnostics={...doc.diagnostics,duplicateQuestions:0,suppressedSameSource:0,sparseDrafts:0,outsideTopics:all.length-facts.length};
  const add=(question,priority)=>{
   const k=normalize(question.text);if(seen.has(k)){diagnostics.duplicateQuestions++;return;}seen.add(k);
@@ -225,12 +260,13 @@ export function generateSyllabusQuestions(input,topics,count,options={}){
   for(const reverse of variants){
    const correct=reverse?fact.term:fact.answer;
    const sourcePool=fact.kind==='statement'||reverse
-    ?facts.filter(f=>f.language===fact.language&&(f.kind===fact.kind||(f.kind==='definition'||f.kind==='statement')&&f.selection.topic===fact.selection.topic))
+    ?all.filter(f=>f.language===fact.language&&(f.kind===fact.kind||(f.kind==='definition'||f.kind==='statement')&&f.selection?.topic===fact.selection.topic))
     :bucket;
    const candidates=sourcePool.filter(f=>f.sourceId!==fact.sourceId&&!similarKeys(f.answerKey,fact.answerKey)&&!similarKeys(f.termKey,fact.termKey))
+    .filter(f=>f.selection||overlapTokens(fact.tokenSet,f.tokenSet)>=2)
     .filter(f=>!reverse||!containsChoice(normalize(fact.answer),normalize(f.term)))
     .map(f=>({text:reverse?f.term:f.answer,key:reverse?f.termKey:f.answerKey,
-     score:(f.selection.topic===fact.selection.topic?3:0)+(f.kind===fact.kind?2:0)+Math.min(5,overlapTokens(fact.tokenSet,f.tokenSet))}));
+     score:(f.selection?.topic===fact.selection.topic?3:0)+(f.kind===fact.kind?2:0)+Math.min(5,overlapTokens(fact.tokenSet,f.tokenSet))}));
    const candidate={reverse,correct,...selectChoices(correct,candidates)};
    if(!picked||candidate.wrong.length>picked.wrong.length||candidate.wrong.length===picked.wrong.length&&candidate.distance+0.5<picked.distance)picked=candidate;
   }
@@ -267,6 +303,6 @@ export function generateSyllabusQuestions(input,topics,count,options={}){
  const questions=chosen.filter(q=>q.ready),fromDocument=questions.filter(q=>q.sourceKind==='document').length;
  const incompleteCount=chosen.length-questions.length;
  return {questions,drafts:chosen,requested:count,available,remaining:available-chosen.length,fromDocument,fromBank:questions.length-fromDocument,draftCount:chosen.length,incompleteCount,
-  diagnostics,skipped:diagnostics.outsideTopics+diagnostics.suppressedSameSource,algorithmVersion:4,documentType:doc.documentType,
+  diagnostics,skipped:diagnostics.outsideTopics+diagnostics.suppressedSameSource,algorithmVersion:5,documentType:doc.documentType,
   note:chosen.length?`Готовы к добавлению: ${questions.length} из ${count}. Требуют дополнения или проверки: ${incompleteCount}. Проверьте ответы по источнику.`:'По выбранным темам нет подходящих распознанных фактов или готовых вопросов. Добавьте учебный текст или вопросы с ответами. Учебный банк подключается отдельно.'};
 }
